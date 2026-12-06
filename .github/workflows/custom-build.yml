@@ -1,6 +1,8 @@
 name: Custom Build
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       app_name:
@@ -13,7 +15,11 @@ on:
         default: "1.0.0"
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: custom-build
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -173,10 +179,14 @@ jobs:
             echo "build-icon.png not found, keeping the default icon"
           fi
 
-      - name: Build debug APK (personal flavor)
+      - name: Build signed APK (personal flavor)
         working-directory: ${{ env.ANDROID_DIR }}
         shell: bash
-        run: gradle assemblePersonalDebug --no-daemon --stacktrace 2>&1 | tee build.log
+        run: |
+          set -o pipefail
+          VC=$(( $(date +%s) / 60 ))
+          echo "VC=$VC" >> "$GITHUB_ENV"
+          gradle assemblePersonalRelease -PverCode=$VC -PverName=1.0.$VC --no-daemon --stacktrace 2>&1 | tee build.log
 
       - name: Show compile errors
         if: failure()
@@ -189,5 +199,16 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ github.event.inputs.app_name || 'Vani' }}
-          path: ${{ env.ANDROID_DIR }}/app/build/outputs/apk/personal/debug/app-personal-debug.apk
+          path: ${{ env.ANDROID_DIR }}/app/build/outputs/apk/personal/release/app-personal-release.apk
           if-no-files-found: error
+
+      - name: Publish release latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(find "$ANDROID_DIR/app/build/outputs/apk/personal/release" -name '*.apk' | head -n 1)
+          [ -n "$APK" ] || { echo "::error::APK not found"; exit 1; }
+          cp "$APK" Vani.apk
+          printf 'commit:%s\nversionCode:%s\n' "$GITHUB_SHA" "$VC" > notes.txt
+          gh release delete latest --cleanup-tag --yes || true
+          gh release create latest Vani.apk --target "$GITHUB_SHA" --title "latest" --notes-file notes.txt
