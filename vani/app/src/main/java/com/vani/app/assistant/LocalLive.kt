@@ -90,7 +90,7 @@ LOCAL VOICE MODE: your words are read aloud by a text-to-speech engine, so reply
     private fun loadRecognizer(silence: Float): String? {
         LocalModel.ensure(app)
         fun cfg(mt: String): OnlineRecognizerConfig {
-            val trailing = silence.coerceIn(0.1f, 10f)   // 0 = instant uses the shortest safe endpoint (0.1 s); anything above is used as set
+            val trailing = silence.coerceIn(0.4f, 10f)   // floor: shorter endpoints split sentences at natural pauses; phone controls still fire early without waiting for the endpoint
             return OnlineRecognizerConfig().apply {
                 featConfig = FeatureConfig().apply { sampleRate = 16000; featureDim = 80 }
                 modelConfig = OnlineModelConfig().apply {
@@ -108,7 +108,7 @@ LOCAL VOICE MODE: your words are read aloud by a text-to-speech engine, so reply
                     EndpointRule(true, trailing, 0.0f),           // silence after speech: utterance finished
                     EndpointRule(false, 0.0f, 20.0f),             // utterance longer than 20 s: cut
                 )
-                enableEndpoint = true; decodingMethod = "modified_beam_search"; maxActivePaths = 4
+                enableEndpoint = true; decodingMethod = "modified_beam_search"; maxActivePaths = 8
             }
         }
         var last: Throwable? = null
@@ -160,6 +160,9 @@ LOCAL VOICE MODE: your words are read aloud by a text-to-speech engine, so reply
                     st.acceptWaveform(FloatArray(n) { pcm[it] / 32768f }, rate)
                     while (r.isReady(st)) r.decode(st)
                     val text = r.getResult(st).text.trim()
+                    if (transcribeOn && !speakingNow && text.isEmpty() && clip.size() > 38400) {   // idle: keep only the last 0.6 s as lead-in so Gemini hears the sentence, not seconds of silence
+                        val all = clip.toByteArray(); clip.reset(); clip.write(all, all.size - 19200, 19200)
+                    }
                     if (!speakingNow && text.isNotEmpty() && text != shown) { shown = text; withContext(Dispatchers.Main) { live.speechReplace("you", pretty(text)) } }
                     val cand = if (speakingNow) tailCommand(text) else text   // over Vani's voice: just the last few words, and only if they are not Vani's own words
                     // A phone control that is already fully said (and has stopped changing) runs now, without waiting for the end-of-speech pause.
